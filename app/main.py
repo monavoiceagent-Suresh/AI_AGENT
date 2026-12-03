@@ -12,6 +12,7 @@ from app.allocator import ChannelAllocator
 from app.calls import Services
 from app.config import get_settings
 from app.providers.bakbak_tts import BakbakTTS
+from app.providers.cartesia_tts import CartesiaTTS
 from app.providers.chat_completions import ChatCompletionsLLM
 from app.providers.deepgram_stt import DeepgramSTT
 from app.providers.deepgram_tts import DeepgramTTS
@@ -86,12 +87,20 @@ def build_tts_providers(http: httpx.AsyncClient, settings) -> dict:
     )
     deepgram = DeepgramTTS(api_key=settings.deepgram_api_key.get_secret_value()) if settings.deepgram_api_key else None
     sarvam = SarvamTTS(api_key=settings.sarvam_api_key.get_secret_value()) if settings.sarvam_api_key else None
+    cartesia = (
+        CartesiaTTS(
+            http, api_key=settings.cartesia_api_key.get_secret_value(), read_timeout_s=settings.tts_timeout_ms / 1000
+        )
+        if settings.cartesia_api_key
+        else None
+    )
     return {
         "elevenlabs_premium": elevenlabs,
         "elevenlabs_standard": elevenlabs,
         "bakbak": bakbak,
         "deepgram_aura": deepgram,
         "sarvam": sarvam,
+        "cartesia": cartesia,
     }
 
 

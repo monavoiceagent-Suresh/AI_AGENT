@@ -36,6 +36,7 @@ TTS_PROVIDER_LANGUAGES: dict[TTSProvider, set[str] | None] = {
     "deepgram_aura": {"en"},
     "bakbak": None,  # dynamic: whichever languages BAKBAK_VOICES configures
     "sarvam": {"en", "hi", "ta", "te"},
+    "cartesia": {"en", "hi", "ta", "te"},
 }
 
 
@@ -131,6 +132,9 @@ def _default_tts_voice(provider: TTSProvider, settings: Settings, language: str)
     if provider == "sarvam":
         speaker = settings.sarvam_tts_speakers.get(language)
         return Voice(voice_id=speaker, model_id=settings.sarvam_tts_model) if speaker else None
+    if provider == "cartesia":
+        voice_id = settings.cartesia_tts_voices.get(language)
+        return Voice(voice_id=voice_id, model_id=settings.cartesia_tts_model) if voice_id else None
     if not settings.elevenlabs_tts_voice_id:
         return None
     return Voice(voice_id=settings.elevenlabs_tts_voice_id, model_id=_elevenlabs_model_id(provider, settings))
@@ -180,7 +184,7 @@ def validate_agent(agent: AgentIn, settings: Settings) -> str | None:
         return None
     if agent.language not in (TTS_PROVIDER_LANGUAGES[provider] or ()):
         return f"TTS provider {provider!r} cannot speak language {agent.language!r}"
-    if provider in ("deepgram_aura", "sarvam"):
+    if provider in ("deepgram_aura", "sarvam", "cartesia"):
         return None  # one fixed voice per language; no per-agent model/voice choice to validate
     model = voice_for(agent, settings).model_id
     languages = TTS_MODEL_LANGUAGES.get(model)

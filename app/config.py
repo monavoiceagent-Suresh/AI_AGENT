@@ -18,7 +18,7 @@ def normalize_tts_model(model_id: str | None) -> str | None:
     return model_id
 
 
-TTSProvider = Literal["bakbak", "elevenlabs_premium", "elevenlabs_standard", "deepgram_aura", "sarvam"]
+TTSProvider = Literal["bakbak", "elevenlabs_premium", "elevenlabs_standard", "deepgram_aura", "sarvam", "cartesia"]
 ASRProvider = Literal["elevenlabs_scribe", "deepgram_nova3"]
 LLMProvider = Literal["openrouter", "groq"]
 
@@ -89,6 +89,14 @@ class Settings(BaseSettings):
     asr_fallback_provider: ASRProvider | None = "deepgram_nova3"
     tts_provider: TTSProvider = "elevenlabs_premium"
     tts_fallback_provider: TTSProvider | None = "bakbak"
+
+    cartesia_api_key: SecretStr | None = None
+    # Sonic 3.6, Cartesia's current flagship model as of 2026-12-03; see app/providers/cartesia_tts.py.
+    cartesia_tts_model: str = "sonic-3.6"
+    # One voice ID per engine language (app/models.py Language), from the account's own voices
+    # (GET https://api.cartesia.ai/voices). Unlike ElevenLabs/Deepgram, Cartesia Sonic 3.6 speaks all four of
+    # this engine's languages, so this is usable for Telugu outside eleven_v3 (like Sarvam).
+    cartesia_tts_voices: dict[str, str] = Field(default_factory=dict)
 
     bakbak_api_key: SecretStr | None = None
     bakbak_base_url: str = "https://hub.getraya.app/v1"
@@ -210,6 +218,8 @@ class Settings(BaseSettings):
     bakbak_inr_per_1k_chars: float | None = None
     # Sarvam's pricing is plan-specific too: set your contracted rate, or TTS cost is left unpriced.
     sarvam_inr_per_1k_chars: float | None = None
+    # Cartesia's pricing is plan-specific too: set your contracted rate, or TTS cost is left unpriced.
+    cartesia_inr_per_1k_chars: float | None = None
     # Exotel per-minute rate from your plan; telephony cost is omitted when unset.
     exotel_inr_per_minute: float | None = None
     target_cost_per_connected_minute_inr: float = 3.0
@@ -336,6 +346,8 @@ class Settings(BaseSettings):
             return bool(self.elevenlabs_tts_voice_id)
         if provider == "sarvam":
             return self.sarvam_api_key is not None
+        if provider == "cartesia":
+            return self.cartesia_api_key is not None and bool(self.cartesia_tts_voices)
         return self.deepgram_api_key is not None  # deepgram_aura
 
     @model_validator(mode="after")

@@ -434,7 +434,7 @@ class VoiceOption(_Camel):
 
 
 class VoicesOut(_Camel):
-    provider: Literal["bakbak", "elevenlabs", "deepgram", "sarvam"]
+    provider: Literal["bakbak", "elevenlabs", "deepgram", "sarvam", "cartesia"]
     voices: list[VoiceOption]
 
 

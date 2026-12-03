@@ -18,6 +18,7 @@ import httpx
 from app.calls import Services, _default_tts_voice
 from app.config import Settings, TTSProvider
 from app.models import VoiceOption, VoicesOut
+from app.providers.cartesia_tts import CARTESIA_VERSION, CARTESIA_VOICES_URL
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +187,18 @@ def _parse_bakbak(payload: Any) -> list[VoiceOption]:
     return options
 
 
+def _parse_cartesia(payload: Any) -> list[VoiceOption]:
+    """Cartesia's /voices response has no language field, so every voice is listed as-is; the picker's
+    preview falls back to English for any voice whose language can't be determined (see preview_voice)."""
+    options = []
+    for item in _as_list(payload):
+        voice_id, name = _text(item, "id"), _text(item, "name")
+        if not voice_id or not name:
+            continue
+        options.append(VoiceOption(voice_id=voice_id, name=name, language=None, model_id=None))
+    return options
+
+
 def _parse_elevenlabs(payload: Any) -> list[VoiceOption]:
     options = []
     for item in _as_list(payload):
@@ -251,6 +264,14 @@ async def list_voices(http: httpx.AsyncClient, settings: Settings, provider: TTS
         headers = {"X-API-Key": settings.bakbak_api_key.get_secret_value()}
         timeout = BAKBAK_TIMEOUT_SECONDS
         parse = _parse_bakbak
+    elif provider == "cartesia":
+        vendor, url = "cartesia", CARTESIA_VOICES_URL
+        headers = {
+            "Authorization": f"Bearer {settings.cartesia_api_key.get_secret_value()}",
+            "Cartesia-Version": CARTESIA_VERSION,
+        }
+        timeout = ELEVENLABS_TIMEOUT_SECONDS
+        parse = _parse_cartesia
     else:
         vendor = "elevenlabs"
         url, headers, timeout = (
