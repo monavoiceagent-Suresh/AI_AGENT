@@ -97,6 +97,42 @@ async def test_elevenlabs_premium_tier_uses_the_same_vendor_voice_list():
     assert result.provider == "elevenlabs" and result.voices[0].voice_id == "e1"
 
 
+async def test_cartesia_voices_walk_every_page_so_later_languages_are_not_dropped():
+    """Cartesia's own default page size (10) stops well before non-English voices start appearing in
+    practice, so a single unpaginated request would silently drop every Hindi/Tamil/Telugu voice."""
+    pages = {
+        None: {"has_more": True, "next_page": "cursor-1", "data": [{"id": "e1", "name": "Skylar", "language": "en"}]},
+        "cursor-1": {"has_more": False, "next_page": None, "data": [{"id": "t1", "name": "Indhu", "language": "ta"}]},
+    }
+    seen_cursors = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer c"
+        assert request.headers["cartesia-version"]
+        cursor = request.url.params.get("starting_after")
+        seen_cursors.append(cursor)
+        return httpx.Response(200, json=pages[cursor])
+
+    settings = make_settings(tts_provider="cartesia", cartesia_api_key="c", cartesia_tts_voices={"ta": "t1"})
+    result = await list_voices(client(handler), settings)
+
+    assert seen_cursors == [None, "cursor-1"]
+    assert result.provider == "cartesia"
+    assert [v.voice_id for v in result.voices] == ["e1", "t1"]
+    assert result.voices[1].language == "ta"
+
+
+async def test_cartesia_voices_unavailable_when_a_later_page_fails():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("starting_after"):
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, json={"has_more": True, "next_page": "cursor-1", "data": []})
+
+    settings = make_settings(tts_provider="cartesia", cartesia_api_key="c", cartesia_tts_voices={"ta": "t1"})
+    with pytest.raises(VoicesUnavailable):
+        await list_voices(client(handler), settings)
+
+
 async def test_deepgram_aura_returns_its_fixed_english_voice_catalogue_with_no_http_call():
     def handler(_: httpx.Request) -> httpx.Response:
         raise AssertionError("Deepgram Aura has no list-voices endpoint; this should never be called")

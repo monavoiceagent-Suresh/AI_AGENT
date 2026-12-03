@@ -188,14 +188,47 @@ def _parse_bakbak(payload: Any) -> list[VoiceOption]:
 
 
 def _parse_cartesia(payload: Any) -> list[VoiceOption]:
-    """Cartesia's /voices response has no language field, so every voice is listed as-is; the picker's
-    preview falls back to English for any voice whose language can't be determined (see preview_voice)."""
+    """One page of Cartesia's /voices response, which (unlike Bakbak/ElevenLabs) does carry a language."""
     options = []
     for item in _as_list(payload):
         voice_id, name = _text(item, "id"), _text(item, "name")
         if not voice_id or not name:
             continue
-        options.append(VoiceOption(voice_id=voice_id, name=name, language=None, model_id=None))
+        options.append(VoiceOption(voice_id=voice_id, name=name, language=item.get("language"), model_id=None))
+    return options
+
+
+# Cartesia's own catalogue has hundreds of voices and paginates (its `limit` default is 10, far short of
+# where its non-English voices start appearing — a single unpaginated page was English-only in practice).
+# This walks every page via `starting_after` so Hindi/Tamil/Telugu voices are not silently dropped.
+CARTESIA_PAGE_LIMIT = 100
+CARTESIA_MAX_PAGES = 50
+
+
+async def _fetch_cartesia_voices(http: httpx.AsyncClient, settings: Settings) -> list[VoiceOption]:
+    headers = {
+        "Authorization": f"Bearer {settings.cartesia_api_key.get_secret_value()}",
+        "Cartesia-Version": CARTESIA_VERSION,
+    }
+    options: list[VoiceOption] = []
+    cursor: str | None = None
+    for _ in range(CARTESIA_MAX_PAGES):
+        params = {"limit": CARTESIA_PAGE_LIMIT, **({"starting_after": cursor} if cursor else {})}
+        try:
+            response = await http.get(CARTESIA_VOICES_URL, headers=headers, params=params, timeout=ELEVENLABS_TIMEOUT_SECONDS)
+        except httpx.HTTPError as exc:
+            raise VoicesUnavailable(f"cartesia voices endpoint unreachable: {type(exc).__name__}") from exc
+        if response.status_code >= 400:
+            log.warning("cartesia voices endpoint failed (%s): %s", response.status_code, response.text[:500])
+            raise VoicesUnavailable(f"cartesia voices endpoint failed ({response.status_code})")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise VoicesUnavailable("cartesia voices endpoint sent an unreadable answer") from exc
+        options.extend(_parse_cartesia(payload))
+        if not payload.get("has_more") or not payload.get("next_page"):
+            break
+        cursor = payload["next_page"]
     return options
 
 
@@ -259,19 +292,13 @@ async def list_voices(http: httpx.AsyncClient, settings: Settings, provider: TTS
             for name in names
         ]
         return VoicesOut(provider="sarvam", voices=options)
+    if provider == "cartesia":
+        return VoicesOut(provider="cartesia", voices=await _fetch_cartesia_voices(http, settings))
     if provider == "bakbak":
         vendor, url = "bakbak", f"{settings.bakbak_base_url.rstrip('/')}/voices"
         headers = {"X-API-Key": settings.bakbak_api_key.get_secret_value()}
         timeout = BAKBAK_TIMEOUT_SECONDS
         parse = _parse_bakbak
-    elif provider == "cartesia":
-        vendor, url = "cartesia", CARTESIA_VOICES_URL
-        headers = {
-            "Authorization": f"Bearer {settings.cartesia_api_key.get_secret_value()}",
-            "Cartesia-Version": CARTESIA_VERSION,
-        }
-        timeout = ELEVENLABS_TIMEOUT_SECONDS
-        parse = _parse_cartesia
     else:
         vendor = "elevenlabs"
         url, headers, timeout = (
