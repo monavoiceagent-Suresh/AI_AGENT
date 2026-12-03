@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 
 from app import calls, db, dispatch, dispatch_db, inbound, inbound_db, llm_models, monitoring, tenants, voices
 from app.calls import CallRejected, Services
+from app.config import TTSProvider
 from app.interfaces import TTSError
 from app.models import (
     Agent,
@@ -99,9 +100,7 @@ async def create_agent(agent: AgentIn, svc: Svc) -> Agent:
 @admin.get("/voices")
 async def list_voices(
     svc: Svc,
-    provider: Annotated[
-        Literal["bakbak", "elevenlabs_premium", "elevenlabs_standard", "deepgram_aura", "sarvam"] | None, Query()
-    ] = None,
+    provider: Annotated[TTSProvider | None, Query()] = None,
 ) -> VoicesOut:
     """The real voices a TTS provider has right now (default: the engine's own), for the dashboard's voice picker."""
     try:
