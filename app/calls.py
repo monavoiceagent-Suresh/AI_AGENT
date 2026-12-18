@@ -12,7 +12,7 @@ from typing import NamedTuple
 import asyncpg
 import httpx
 
-from app import db, dispatch_db, inbound_db, metrics, prompts, recognition
+from app import db, dispatch_db, inbound_db, metrics, prompts, recognition, unreachable
 from app.allocator import ChannelAllocator, new_allocation_id
 from app.asr_recovery import Leg, RecoveringTranscriber, recovering_asr
 from app.config import ASRProvider, Settings, TTSProvider, normalize_tts_model
@@ -587,6 +587,8 @@ async def run_call(
 ) -> None:
     settings = svc.settings
     config = session_config(agent, settings, caller_context)
+    # An outbound call already has its row; an inbound one gets it below.
+    config = replace(config, detect_unreachable=call_id is not None)
     tts, tts_provider_name, fallback_tts, fallback_tts_provider_name = resolve_tts(svc, agent)
     asr, asr_name, fallback_asr, fallback_asr_name = resolve_asr(svc, agent)
     transcriber = RecoveringTranscriber(
@@ -728,7 +730,12 @@ async def _finalize(
     settings = svc.settings
     turns = session.turns if session else []
     # The same per-call budget as the conversation: outcome extraction is one more LLM request, not a free one.
-    outcome, fields, summary, extraction_usage = await extract_outcome(llm, agent, config.llm_model, turns)
+    kind = end_reason.removeprefix("unreachable:")
+    if kind in unreachable.OUTCOMES:
+        # Nobody was there, so there is nothing to ask the model about.
+        outcome, fields, summary, extraction_usage = kind, {}, "", LLMUsage(0, 0, 0.0)
+    else:
+        outcome, fields, summary, extraction_usage = await extract_outcome(llm, agent, config.llm_model, turns)
     llm_usage = (session.llm_usage if session else LLMUsage(0, 0, 0.0)) + extraction_usage
     usage = {
         "asr_seconds": round(session.asr_seconds, 2) if session else 0.0,

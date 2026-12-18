@@ -20,7 +20,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
-from app import logctx
+from app import logctx, unreachable
 from app.interfaces import (
     LLM,
     TTS,
@@ -44,6 +44,10 @@ CLAUSE_END = re.compile(r"[,;:](?=\s)")
 # Start speaking at a clause boundary once this much text is waiting, rather than wait for a full stop.
 SOFT_FLUSH_CHARS = 60
 MARK_GRACE_SECONDS = 2.0
+
+
+# A network recording starts as soon as the call is "answered"; later speech is a conversation.
+UNREACHABLE_WINDOW_SECONDS = 30
 
 
 class SentenceSplitter:
@@ -111,6 +115,8 @@ class SessionConfig:
     # outright. 0 disables the nudge.
     silence_nudge_seconds: float = 0
     silence_nudge_phrase: str = ""
+    # Outbound only: hang up when what answers is a network recording or voicemail (app/unreachable.py).
+    detect_unreachable: bool = False
 
 
 @dataclass
@@ -209,6 +215,8 @@ class VoiceSession:
         self._speech_started_at: float | None = None
         self._last_activity = time.monotonic()
         self._nudged = False
+        self._started_at = time.monotonic()
+        self._heard_early = ""
         self._hangup = asyncio.Event()
         self._hangup_reason = "agent_ended"
         # Guards against the LLM call paths this module controls: a redelivered commit of the same utterance,
@@ -396,6 +404,8 @@ class VoiceSession:
         self._nudged = False
         if self.config.log_transcripts:
             log.info("caller: %s", text)
+        if await self._hang_up_if_unreachable(text, now):
+            return
         if self._is_duplicate_redelivery(text, now):
             log.info("dropped a committed transcript identical to the one just answered (redelivery)")
             return
@@ -430,6 +440,21 @@ class VoiceSession:
         if self._hangup.is_set():
             return  # the agent already said goodbye; the call is ending
         self._start_response(user_text=self._pending_user, committed_at=now, endpointing_ms=endpointing_ms)
+
+    async def _hang_up_if_unreachable(self, text: str, now: float) -> bool:
+        """End the call if the first words heard are a network recording. The recogniser may split one
+        announcement across several commits, so they are matched together."""
+        if not self.config.detect_unreachable or now - self._started_at > UNREACHABLE_WINDOW_SECONDS:
+            return False
+        self._heard_early = _join(self._heard_early, text)
+        kind = unreachable.detect(self._heard_early)
+        if kind is None:
+            return False
+        log.info("%s: nobody reached (%s), ending the call", self._ctx(), kind)
+        self._end_call(f"unreachable:{kind}")
+        await self._cancel_response(interrupted_by="unreachable")
+        await self.media.clear()
+        return True
 
     def _is_duplicate_redelivery(self, text: str, now: float) -> bool:
         """Whether `text` is exactly the utterance just dispatched, delivered again moments later.

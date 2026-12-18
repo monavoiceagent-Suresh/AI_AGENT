@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from app import calls, db, dispatch_db, tenants
+from app import calls, db, dispatch_db, tenants, unreachable
 from app.calls import CallRejected, Services
 from app.models import Agent, AgentIn, DispatchIn, DispatchOut
 from app.phone import indian_number_problem, normalize_phone
@@ -34,7 +34,7 @@ MAX_PARALLEL_DELIVERIES = 8
 # A 4xx other than these is the dashboard saying it will never accept this event.
 RETRYABLE_CLIENT_ERRORS = frozenset({408, 425, 429})
 # A connected call whose outcome means nobody was really reached is attempted again.
-RETRY_OUTCOMES = frozenset({"no_conversation"})
+RETRY_OUTCOMES = frozenset({"no_conversation"}) | unreachable.OUTCOMES
 # Mona's own label (src/lib/outcomes.ts), so it is shown as-is: a lead whose number can never be dialled.
 INVALID_NUMBER_OUTCOME = "Invalid number"
 # How long a lead waits before being reconsidered after a placement rejection (e.g. capacity

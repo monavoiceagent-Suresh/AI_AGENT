@@ -401,3 +401,14 @@ async def test_media_send_failures_end_the_call_instead_of_going_silently_deaf()
     assert end_reason == "response_failures"  # ended deterministically, not left "connected" and silent forever
     assert session.turns == []  # no response's audio ever actually reached the caller
     assert bytes(media.audio) == b""
+
+
+async def test_a_network_recording_ends_an_outbound_call_without_a_reply():
+    llm = FakeLLM([])
+    session, media, asr = make_session(llm, detect_unreachable=True)
+    task = asyncio.create_task(session.run())
+    asr.say("The number you are calling")
+    asr.say("is currently switched off.")
+    # The first fragment alone is not a verdict, so it may be answered; the second must end the call.
+    llm.replies.append("Hello")
+    assert await asyncio.wait_for(task, 3) == "unreachable:switched_off"
