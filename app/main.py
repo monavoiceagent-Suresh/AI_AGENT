@@ -110,6 +110,8 @@ def build_asr_providers(settings) -> dict:
         model_id=settings.elevenlabs_asr_model_id,
         silence_ms=settings.endpointing_min_silence_ms,
         connect_timeout_ms=settings.asr_timeout_ms,
+        filter_background_audio=settings.asr_filter_background_audio,
+        vad_threshold=settings.asr_vad_threshold,
     )
     deepgram = (
         DeepgramSTT(

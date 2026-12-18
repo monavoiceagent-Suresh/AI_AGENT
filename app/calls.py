@@ -303,6 +303,8 @@ def session_config(agent: Agent, settings: Settings, caller_context: str) -> Ses
         barge_in_min_chars=settings.barge_in_min_chars,
         barge_in_min_speech_ms=settings.barge_in_min_speech_ms,
         greeting_protect_ms=settings.greeting_protect_ms,
+        echo_min_words=settings.barge_in_echo_min_words,
+        false_interruption_resume_seconds=settings.false_interruption_resume_seconds,
     )
 
 

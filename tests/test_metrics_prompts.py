@@ -234,3 +234,10 @@ def test_callers_without_asr_segments_are_priced_exactly_as_before():
     cfg = settings(exotel_inr_per_minute=0.6)
     before = call_cost(cfg, connected_seconds=60, asr_seconds=60, tts_usage=[], llm_cost_usd=0)
     assert before["asr"] == 0.5525 and before["asr_keyterms"] == 0 and before["complete"] is True
+
+
+def test_system_prompt_asks_for_a_two_way_conversation():
+    prompt = prompts.system_prompt(agent(), "ctx")
+    assert "answer it before asking anything of your own" in prompt
+    assert "ask at most one question and wait for the answer" in prompt
+    assert "one or two short sentences" in prompt

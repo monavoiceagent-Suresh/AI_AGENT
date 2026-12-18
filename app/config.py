@@ -178,6 +178,15 @@ class Settings(BaseSettings):
     session_silence_nudge_seconds: int = Field(8, ge=0)
     # Silence after speech before Scribe commits a transcript (end of user turn).
     endpointing_min_silence_ms: int = 300
+    # Scribe's own noise controls (ElevenLabs only). Off/unset sends nothing. A higher threshold needs louder,
+    # clearer speech, so it can also drop a quiet caller: compare real calls before keeping either.
+    asr_filter_background_audio: bool = False
+    asr_vad_threshold: float | None = Field(None, gt=0, lt=1)
+    # Speech heard while the agent talks that repeats this many of its words in a row is its own echo and is
+    # ignored. 0 disables.
+    barge_in_echo_min_words: int = Field(4, ge=0)
+    # An interruption that turns out to have no words behind it: resume after this much quiet. 0 disables.
+    false_interruption_resume_seconds: float = Field(2.0, ge=0)
     barge_in_enabled: bool = True
     # Barge-in needs meaningful caller speech DURING audible agent playback: at least this many letters (any
     # script, vowel signs included) heard over at least this long. Shorter fragments, pickup "hello"s and noise

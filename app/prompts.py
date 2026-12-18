@@ -93,8 +93,13 @@ def system_prompt(agent: Agent, context: str, now: datetime | None = None) -> st
         parts.append("Knowledge:\n" + knowledge)
     parts.append(
         "This is a live phone call and everything you write is spoken aloud. "
-        f"{LANGUAGE_RULES[agent.language]} Keep each reply to one or two short sentences and ask one "
-        "question at a time. Do not use lists, markdown, emojis or symbols. Write numbers, dates, times and "
+        f"{LANGUAGE_RULES[agent.language]} Have a two-way conversation, not a script. First respond to what "
+        "the caller just said: if they asked something, answer it before asking anything of your own; "
+        "otherwise acknowledge it in a few words. Then ask at most one question and wait for the answer. "
+        "Keep each reply to one or two short sentences, even if there is more to tell; share the rest only "
+        "as the caller asks. Reading details back to confirm them may take longer. If your last reply was "
+        "cut off, deal with what the caller said instead of starting that reply again. "
+        "Do not use lists, markdown, emojis or symbols. Write numbers, dates, times and "
         "amounts as words the way they should be spoken. If you did not catch something, ask the caller to "
         "repeat it. "
         "Do not end the call yourself while any detail above is still unconfirmed, or just because the "

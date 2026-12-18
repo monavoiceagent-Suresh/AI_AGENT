@@ -186,7 +186,8 @@ class ScribeSession:
 
 class ScribeRealtime:
     def __init__(
-        self, *, api_key: str, model_id: str, silence_ms: int, connect_timeout_ms: int, url: str = REALTIME_URL
+        self, *, api_key: str, model_id: str, silence_ms: int, connect_timeout_ms: int, url: str = REALTIME_URL,
+        filter_background_audio: bool = False, vad_threshold: float | None = None,
     ):
         self._api_key = api_key
         self._url = url
@@ -194,6 +195,8 @@ class ScribeRealtime:
         # Scribe accepts 0.192-3.0 s of silence before a VAD commit.
         self._silence_secs = min(3.0, max(0.192, silence_ms / 1000))
         self._connect_timeout = connect_timeout_ms / 1000
+        self._filter_background_audio = filter_background_audio
+        self._vad_threshold = vad_threshold
 
     @asynccontextmanager
     async def connect(
@@ -206,6 +209,11 @@ class ScribeRealtime:
             "commit_strategy": "vad",
             "vad_silence_threshold_secs": self._silence_secs,
         }
+        # Only sent when configured, so the default request is unchanged.
+        if self._filter_background_audio:
+            params["filter_background_audio"] = "true"
+        if self._vad_threshold is not None:
+            params["vad_threshold"] = self._vad_threshold
         if keyterms:
             # An array query parameter: one `keyterms=` per term. Built per call, so it never leaks between calls.
             params["keyterms"] = list(keyterms)

@@ -20,7 +20,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
-from app import logctx, unreachable
+from app import backchannel, logctx, unreachable
 from app.interfaces import (
     LLM,
     TTS,
@@ -44,6 +44,8 @@ CLAUSE_END = re.compile(r"[,;:](?=\s)")
 # Start speaking at a clause boundary once this much text is waiting, rather than wait for a full stop.
 SOFT_FLUSH_CHARS = 60
 MARK_GRACE_SECONDS = 2.0
+# The recogniser reports the agent's echo a little after the audio itself ends.
+ECHO_TAIL_SECONDS = 1.0
 
 
 # A network recording starts as soon as the call is "answered"; later speech is a conversation.
@@ -117,6 +119,9 @@ class SessionConfig:
     silence_nudge_phrase: str = ""
     # Outbound only: hang up when what answers is a network recording or voicemail (app/unreachable.py).
     detect_unreachable: bool = False
+    # See Settings.barge_in_echo_min_words and Settings.false_interruption_resume_seconds.
+    echo_min_words: int = 4
+    false_interruption_resume_seconds: float = 2.0
 
 
 @dataclass
@@ -137,6 +142,11 @@ class _Response:
     llm_ttft_ms: int | None = None
     tts_ttfb_ms: int | None = None
     response_latency_ms: int | None = None
+    saying: list[str] = field(default_factory=list)  # sentences handed to TTS, sent or not
+    queue: asyncio.Queue[str | None] = field(default_factory=asyncio.Queue)  # sentences not yet handed over
+    heard: int = 0  # set when the turn is finished
+    generating: bool = False  # the LLM has not finished writing this reply
+    replay: list[str] = field(default_factory=list)  # the unheard rest of a falsely interrupted reply
 
     @property
     def is_greeting(self) -> bool:
@@ -224,6 +234,11 @@ class VoiceSession:
         self._last_dispatched_text = ""
         self._last_dispatched_at = 0.0
         self._consecutive_llm_failures = 0
+        # For the echo guard: the last response that produced audio, and when that audio stops playing.
+        self._voice: _Response | None = None
+        self._voice_until = 0.0
+        # A response cut off by a partial transcript that no committed words have confirmed yet.
+        self._unconfirmed_barge_in: _Response | None = None
 
     @property
     def asr_seconds(self) -> float:
@@ -304,6 +319,9 @@ class VoiceSession:
             now = time.monotonic()
             if now - started >= self.config.max_duration_seconds:
                 return "max_duration"
+            quiet = self.config.false_interruption_resume_seconds
+            if quiet and now - self._last_activity >= quiet:
+                self._resume_interrupted()
             if (
                 self.config.silence_nudge_seconds
                 and not self._nudged
@@ -350,11 +368,17 @@ class VoiceSession:
             return True
         return _ms(now - response.audio_started_at) < self.config.greeting_protect_ms
 
-    def _meaningful(self, text: str, now: float) -> tuple[bool, int, int]:
-        """Whether caller speech is enough to interrupt: (meaningful, chars, speech ms so far)."""
+    def _meaningful(self, text: str, now: float, *, partial: bool = False) -> tuple[bool, int, int]:
+        """Whether caller speech is enough to interrupt: (meaningful, chars, speech ms so far). A stop word
+        always is and a backchannel never is (app/backchannel.py); anything else needs enough speech."""
         chars = speech_chars(text)
         speech_ms = _ms(now - self._speech_started_at) if self._speech_started_at is not None else 0
-        enough = chars >= self.config.barge_in_min_chars and speech_ms >= self.config.barge_in_min_speech_ms
+        kind = backchannel.classify(text, partial=partial)
+        enough = kind == "stop" or (
+            kind == "other"
+            and chars >= self.config.barge_in_min_chars
+            and speech_ms >= self.config.barge_in_min_speech_ms
+        )
         return enough, chars, speech_ms
 
     async def _barge_in(self, response: _Response, *, chars: int, speech_ms: int, source: str) -> None:
@@ -367,13 +391,48 @@ class VoiceSession:
             len(response.sent),
             response.played,
         )
+        self._unconfirmed_barge_in = response if source == "partial" else None
         await self._cancel_response(interrupted_by="barge_in")
         await self.media.clear()
+        self._voice_until = min(self._voice_until, time.monotonic())
+
+    def _resume_interrupted(self) -> None:
+        """The interruption had no words behind it (noise, echo): carry on with what the caller did not hear."""
+        response, self._unconfirmed_barge_in = self._unconfirmed_barge_in, None
+        if response is None or self._responding() or self._hangup.is_set():
+            return
+        self._speech_started_at = self._last_partial_at = None
+        rest = response.saying[response.heard :]
+        while not response.queue.empty():
+            if (sentence := response.queue.get_nowait()) is not None:
+                rest.append(sentence)
+        log.info("%s: nothing was said after the interruption; resuming", self._ctx(response.id))
+        # With none of it heard, the caller's words are pending again. A reply the LLM had finished writing is
+        # replayed as it is; one cut off mid-writing is generated again.
+        user_text, now = self._pending_user, time.monotonic()
+        if user_text and (response.generating or not rest):
+            self._start_response(user_text=user_text, committed_at=now, endpointing_ms=None)
+        elif rest:
+            self._start_response(user_text=user_text, committed_at=now, endpointing_ms=None, replay=rest)
+            self._response.end_call = response.end_call
+
+    def _is_echo(self, text: str, now: float, *, partial: bool = False) -> bool:
+        """Whether this is the agent's own voice coming back down the line. A partial is held back as soon as it
+        matches; a committed transcript is only dropped once it is long enough not to be a caller quoting us."""
+        voice = self._voice
+        if not self.config.echo_min_words or voice is None:
+            return False
+        if self.media.playback_remaining() <= 0 and now - self._voice_until > ECHO_TAIL_SECONDS:
+            return False
+        matched = backchannel.repeats(text, " ".join(voice.saying), partial=partial)
+        return matched > 0 if partial else matched >= self.config.echo_min_words
 
     async def _on_partial(self, text: str) -> None:
         if not text.strip():
             return
         now = time.monotonic()
+        if self._is_echo(text, now, partial=True):
+            return
         if self._speech_started_at is None:
             self._speech_started_at = now
         self._last_partial_at = now
@@ -386,7 +445,7 @@ class VoiceSession:
         # agent. Their words are handled when the ASR commits them.
         if not self._audible() or self._greeting_protected(response, now):
             return
-        meaningful, chars, speech_ms = self._meaningful(text, now)
+        meaningful, chars, speech_ms = self._meaningful(text, now, partial=True)
         if meaningful:
             await self._barge_in(response, chars=chars, speech_ms=speech_ms, source="partial")
 
@@ -398,8 +457,15 @@ class VoiceSession:
             # NEXT utterance's speech_ms by however long ago this one started (live: 28s on a 5-char partial).
             self._last_partial_at = None
             self._speech_started_at = None
+            self._resume_interrupted()
             return
         now = time.monotonic()
+        if self._is_echo(text, now):
+            log.info("%s: ignored the agent's own words heard back (echo)", self._ctx())
+            self._last_partial_at = self._speech_started_at = None
+            self._resume_interrupted()
+            return
+        self._unconfirmed_barge_in = None
         self._last_activity = now
         self._nudged = False
         if self.config.log_transcripts:
@@ -427,7 +493,7 @@ class VoiceSession:
                 return
             elif self._audible():
                 if not meaningful:
-                    return  # a short backchannel over the agent: answered once it finishes, not an interruption
+                    return  # a backchannel or fragment over the agent: answered once it finishes, not an interruption
                 await self._barge_in(response, chars=chars, speech_ms=speech_ms, source="commit")
             else:
                 # Nothing audible yet: the caller kept talking after a pause the ASR took as the end of their turn.
@@ -474,11 +540,13 @@ class VoiceSession:
         return self._response_task is not None and not self._response_task.done()
 
     def _start_response(
-        self, *, user_text: str | None, committed_at: float, endpointing_ms: int | None, is_nudge: bool = False
+        self, *, user_text: str | None, committed_at: float, endpointing_ms: int | None, is_nudge: bool = False,
+        replay: list[str] | None = None,
     ) -> None:
         self._pending_user = ""
         self._next_response_id += 1
         self._response = _Response(self._next_response_id, user_text, committed_at, endpointing_ms, is_nudge=is_nudge)
+        self._response.replay = replay or []
         self._response_task = asyncio.create_task(self._respond(self._response))
         if user_text:
             self._last_dispatched_text = _normalize(user_text)
@@ -504,8 +572,13 @@ class VoiceSession:
 
     async def _respond(self, response: _Response) -> None:
         logctx.set_response(response.id)
-        sentences: asyncio.Queue[str | None] = asyncio.Queue()
-        if response.is_greeting:
+        sentences = response.queue
+        if response.replay:
+            producer = None
+            for sentence in response.replay:
+                sentences.put_nowait(sentence)
+            sentences.put_nowait(None)
+        elif response.is_greeting:
             producer = None
             # Spoken sentence by sentence like any reply: the first words start sooner, and an early interruption
             # only wastes synthesis of what had already started.
@@ -589,6 +662,7 @@ class VoiceSession:
         self, response: _Response, messages: list[dict[str, str]], sentences: asyncio.Queue[str | None]
     ) -> None:
         splitter = SentenceSplitter()
+        response.generating = True
 
         def emit(pieces: list[str]) -> None:
             for piece in pieces:
@@ -610,6 +684,7 @@ class VoiceSession:
                     response.llm_ttft_ms = _ms(time.monotonic() - response.committed_at)
                 emit(splitter.push(item))
             emit(splitter.finish())
+            response.generating = False
         finally:
             sentences.put_nowait(None)
 
@@ -631,6 +706,8 @@ class VoiceSession:
 
     async def _speak(self, response: _Response, sentence: str, previous_text: str) -> None:
         requested_at = time.monotonic()
+        response.saying.append(sentence)
+        self._voice = response
         engines = [(self.tts, self.config.voice, self._tts_names[0])]
         if self.fallback_tts is not None and self.config.fallback_voice is not None:
             engines.append((self.fallback_tts, self.config.fallback_voice, self._tts_names[1]))
@@ -697,6 +774,7 @@ class VoiceSession:
         await self._send(response, "flush", self.media.flush_audio)
         response.sent.append(sentence)
         response.sent_ends.append(time.monotonic() + self.media.playback_remaining())
+        self._voice_until = response.sent_ends[-1]
         await self._send(response, "mark", lambda: self.media.mark(f"{response.id}:{len(response.sent)}"))
 
     async def _await_playback(self, response: _Response) -> None:
@@ -734,6 +812,7 @@ class VoiceSession:
         if self._response is response:
             self._response = None
         heard = response.sent[: self._heard_count(response)] if interrupted else response.sent
+        response.heard = len(heard)
         confirmed = min(response.played, len(response.sent))
         playback_confirmed = confirmed >= len(response.sent) if response.sent else None
         log.info(
