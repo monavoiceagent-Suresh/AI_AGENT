@@ -108,8 +108,12 @@ class ChatCompletionsLLM:
         limiter: TokenBucket | None = None,
         retry_backoff_base_ms: int = 300,
         retry_backoff_max_ms: int = 2000,
+        seed: int | None = None,
+        provider_routing: dict[str, dict[str, Any]] | None = None,
     ):
         self._http = http
+        self._seed = seed
+        self._provider_routing = provider_routing or {}
         self._name = name
         self._secret = api_key
         self._url = f"{base_url.rstrip('/')}/chat/completions"
@@ -130,13 +134,19 @@ class ChatCompletionsLLM:
         self._cooldown_until: dict[str, float] = {}
 
     def _body(self, messages: list[dict[str, str]], model: str, stream: bool, max_tokens: int) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": self._temperature,
             "stream": stream,
         }
+        if self._seed is not None:
+            body["seed"] = self._seed
+        routing = self._provider_routing.get(model)
+        if routing:
+            body["provider"] = routing
+        return body
 
     def _redact(self, text: str) -> str:
         return text.replace(self._secret, "***")
