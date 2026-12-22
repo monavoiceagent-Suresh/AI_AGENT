@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -122,7 +122,17 @@ class Settings(BaseSettings):
     # the agent speaks its fallback phrase instead of waiting further.
     llm_response_deadline_ms: int = Field(8000, ge=1000, le=30000)
     openrouter_max_output_tokens: int = 250
-    openrouter_temperature: float = 0.4
+    # Low on purpose: a voice agent follows a script (collect these details, answer from this knowledge), and every
+    # extra bit of sampling randomness is behaviour the persona's author did not write. 0.4 was too loose.
+    openrouter_temperature: float = Field(0.2, ge=0, le=2)
+    # Optional fixed sampling seed sent with every OpenRouter request. Best effort only (providers differ), but it
+    # removes one source of run-to-run variation. Unset sends none.
+    openrouter_seed: int | None = None
+    # Per-model OpenRouter provider routing, as JSON: {"google/gemini-2.5-flash-lite": {"order": ["google-vertex"],
+    # "allow_fallbacks": false}}. OpenRouter otherwise picks whichever upstream host is free for each request, so
+    # the same model name can behave differently from one call (or turn) to the next. Keyed by exact model id, so
+    # the fallback model keeps its own routing; a model without an entry is routed by OpenRouter as before.
+    openrouter_provider_routing: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     groq_api_key: SecretStr | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
@@ -244,6 +254,19 @@ class Settings(BaseSettings):
     @classmethod
     def _no_eleven_v3(cls, value: str) -> str:
         return normalize_tts_model(value) or value
+
+    @field_validator("openrouter_provider_routing", mode="after")
+    @classmethod
+    def _known_routing_keys(cls, value: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        allowed = {"order", "only", "ignore", "allow_fallbacks", "sort", "quantizations", "require_parameters"}
+        for model, routing in value.items():
+            unknown = set(routing) - allowed
+            if unknown:
+                raise ValueError(
+                    f"OPENROUTER_PROVIDER_ROUTING[{model!r}] has unknown keys {sorted(unknown)}; "
+                    f"allowed: {sorted(allowed)}"
+                )
+        return value
 
     @model_validator(mode="after")
     def _check_llm_provider(self) -> Self:

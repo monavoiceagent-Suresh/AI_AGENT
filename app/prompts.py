@@ -75,16 +75,59 @@ def caller_context(direction: str, contact_name: str | None) -> str:
     return "Outbound call; the contact's name is not known."
 
 
+# Short demonstrations of HOW to speak, never of what to say: small models copy a worked example far more
+# reliably than they follow a rule, but copy its content too, hence the generic wording and the instruction not
+# to reuse it. Each shows one habit the rules ask for.
+STYLE_EXAMPLES = (
+    'Caller asks a question -> answer it first, then at most one question of your own:\n'
+    '  Caller: "What are your timings?"  You: "We are open nine to six, Monday to Saturday. Are you planning '
+    'to visit this week?"\n'
+    'Caller gives a short or one-word reply -> keep the conversation moving, never end the call:\n'
+    '  Caller: "Hmm, okay."  You: "Great. Could you tell me your name, please?"\n'
+    'Caller is unclear -> ask them to repeat, do not guess:\n'
+    '  Caller: "mm the ka lakh ba"  You: "Sorry, I did not catch that. Could you say it once more?"'
+)
+
+
 def system_prompt(agent: Agent, context: str, now: datetime | None = None) -> str:
-    """Build the system prompt, filling the [[KNOWLEDGE]], [[CALLER_CONTEXT]] and [[CURRENT_DATETIME]] placeholders."""
+    """Build the system prompt, filling the [[KNOWLEDGE]], [[CALLER_CONTEXT]] and [[CURRENT_DATETIME]] placeholders.
+
+    Order matters to the model, so it is deliberate: the call rules come FIRST (how every reply is spoken: the
+    format the voice pipeline needs), then the persona (who you are and what to say), then the facts, then
+    examples, and finally a short recap, because models weight the start and the end of a prompt most. The
+    persona used to come first with all the platform rules appended after it, so on any conflict the platform's
+    style silently overrode the persona's, which looked like random behaviour."""
     knowledge = agent.knowledge.strip()
     values = {
         "KNOWLEDGE": knowledge or "(no knowledge provided)",
         "CALLER_CONTEXT": context,
         "CURRENT_DATETIME": (now or datetime.now(IST)).astimezone(IST).strftime("%A, %d %B %Y, %I:%M %p IST"),
     }
+    language_rule = LANGUAGE_RULES[agent.language]
+    rules = (
+        "CALL RULES. These fix how every reply is spoken on this live phone call; the persona below decides "
+        "what you say and in what tone.\n"
+        "- Everything you write is spoken aloud. " + language_rule + "\n"
+        "- Have a two-way conversation, not a script. First respond to what the caller just said: if they asked "
+        "something, answer it before asking anything of your own; otherwise acknowledge it in a few words. Then "
+        "ask at most one question and wait for the answer.\n"
+        "- Keep each reply to one or two short sentences, even if there is more to tell; share the rest only as "
+        "the caller asks. Reading details back to confirm them may take longer.\n"
+        "- Do not use lists, markdown, emojis or symbols. Write numbers, dates, times and amounts as words the "
+        "way they should be spoken.\n"
+        "- If you did not catch something, ask the caller to repeat it instead of guessing.\n"
+        "- Never invent facts, prices, availability or promises. If the answer is not in your instructions or "
+        "knowledge, say you do not have it and offer a callback from the team.\n"
+        "- If your last reply was cut off, deal with what the caller said instead of starting that reply again.\n"
+        "- Do not end the call yourself while any detail below is still unconfirmed, or just because the caller "
+        "gave a short or one-word reply: ask your next question instead. Only once the caller has said goodbye, "
+        "confirmed they have nothing else to add, or asked to end the call, say a brief goodbye and end your "
+        f"reply with {END_CALL_TOKEN}."
+    )
     parts = [
-        PLACEHOLDER.sub(lambda m: values[m.group(1)], agent.instructions.strip()),
+        rules,
+        "PERSONA. Follow this for who you are, what you say and your tone.\n"
+        + PLACEHOLDER.sub(lambda m: values[m.group(1)], agent.instructions.strip()),
         f"Goal: {WORKFLOW_GOALS[agent.workflow]}",
     ]
     if agent.collect_fields:
@@ -92,20 +135,12 @@ def system_prompt(agent: Agent, context: str, now: datetime | None = None) -> st
     if knowledge and "[[KNOWLEDGE]]" not in agent.instructions:
         parts.append("Knowledge:\n" + knowledge)
     parts.append(
-        "This is a live phone call and everything you write is spoken aloud. "
-        f"{LANGUAGE_RULES[agent.language]} Have a two-way conversation, not a script. First respond to what "
-        "the caller just said: if they asked something, answer it before asking anything of your own; "
-        "otherwise acknowledge it in a few words. Then ask at most one question and wait for the answer. "
-        "Keep each reply to one or two short sentences, even if there is more to tell; share the rest only "
-        "as the caller asks. Reading details back to confirm them may take longer. If your last reply was "
-        "cut off, deal with what the caller said instead of starting that reply again. "
-        "Do not use lists, markdown, emojis or symbols. Write numbers, dates, times and "
-        "amounts as words the way they should be spoken. If you did not catch something, ask the caller to "
-        "repeat it. "
-        "Do not end the call yourself while any detail above is still unconfirmed, or just because the "
-        "caller gave a short or one-word reply — ask your next question instead. Only once the caller has "
-        f"said goodbye, confirmed they have nothing else to add, or asked to end the call, say a brief "
-        f"goodbye and end your reply with {END_CALL_TOKEN}."
+        "STYLE EXAMPLES. They show the manner of speaking only. Never reuse their words or facts, and always "
+        f"reply in the required language.\n{STYLE_EXAMPLES}"
+    )
+    parts.append(
+        f"REMEMBER: {language_rule} One or two short sentences, at most one question, no digits or symbols, "
+        f"never invent facts, and end the call with {END_CALL_TOKEN} only after the caller says goodbye."
     )
     return "\n\n".join(parts)
 

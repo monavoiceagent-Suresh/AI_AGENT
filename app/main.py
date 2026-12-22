@@ -59,6 +59,8 @@ def _llm_client(http: httpx.AsyncClient, settings, provider: str, *, primary: bo
         base_url=settings.openrouter_base_url,
         max_tokens=settings.openrouter_max_output_tokens,
         temperature=settings.openrouter_temperature,
+        seed=settings.openrouter_seed,
+        provider_routing=settings.openrouter_provider_routing,
         timeout_ms=settings.openrouter_timeout_ms or timeout,
         max_retries=retries if settings.openrouter_max_retries is None else settings.openrouter_max_retries,
         limiter=TokenBucket(settings.openrouter_max_requests_per_minute),
