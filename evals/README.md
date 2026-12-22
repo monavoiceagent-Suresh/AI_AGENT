@@ -8,7 +8,7 @@ python -m evals.run --model google/gemini-2.5-flash-lite --runs 3 --out evals/re
 python -m evals.run --model google/gemini-2.5-flash-lite --prompt legacy --runs 3   # the pre-restructure prompt
 ```
 
-It makes real, billed OpenRouter requests (about one per caller turn per run; the default set is about 90 turns).
+It makes real, billed OpenRouter requests (about one per caller turn per run; the default set is 39 scenarios, 74 turns).
 It needs a valid `OPENROUTER_API_KEY` and the engine's usual settings. It honours `OPENROUTER_TEMPERATURE`,
 `OPENROUTER_SEED` and `OPENROUTER_PROVIDER_ROUTING`, so a candidate configuration is tested exactly as it would run.
 
